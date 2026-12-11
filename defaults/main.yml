@@ -1,0 +1,7 @@
+---
+
+pass_reset_credlist: "files/example.credlist"
+pass_reset_wordlist: "files/exwordlist.txt"
+pass_reset_generate_passwords: false
+pass_reset_password_format: "%w%w[!@#$%^&*]%d%d"
+pass_reset_generated_credlist: "{{ playbook_dir }}/generated_credentials.txt"

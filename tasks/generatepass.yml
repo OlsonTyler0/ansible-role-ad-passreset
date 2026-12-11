@@ -1,0 +1,72 @@
+---
+
+# run_once only spans a single batch, so serial would generate different passwords per batch
+- name: Ensure all hosts are in one batch when generating passwords
+  ansible.builtin.assert:
+    that:
+      - ansible_play_batch | length == ansible_play_hosts | length
+    fail_msg: "pass_reset_generate_passwords cannot be used with serial: each batch would generate different passwords"
+  run_once: true
+
+# Splits the format into tokens: [set], %x, or a single literal character
+- name: Parse the password format
+  ansible.builtin.set_fact:
+    pass_reset_format_tokens: "{{ pass_reset_password_format | regex_findall('\\[[^\\]]+\\]|%.?|[^%]') }}"
+  run_once: true
+
+# A format with no random tokens would give every user the same password
+- name: Ensure the password format is valid
+  ansible.builtin.assert:
+    that:
+      - pass_reset_format_tokens | select('match', '^%([^wldc%]|$)') | list | length == 0
+      - pass_reset_format_tokens | select('match', '^(%[wldc]|\\[.+\\])$') | list | length > 0
+    fail_msg: "pass_reset_password_format must contain at least one random token and only these tokens: %w %l %d %c %% [chars]"
+  run_once: true
+
+- name: Generate random passwords for each user
+  ansible.builtin.set_fact:
+    pass_reset_generated_credentials: >-
+      {{ pass_reset_generated_credentials | default([]) + [{
+           'username': item.split(',')[0],
+           'password': password
+      }] }}
+  vars:
+    words: "{{ lookup('ansible.builtin.file', pass_reset_wordlist).splitlines() }}"
+    letters: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    password: >-
+      {%- set ns = namespace(p='') -%}
+      {%- for t in pass_reset_format_tokens -%}
+        {%- if t == '%w' -%}{%- set ns.p = ns.p ~ (words | random | capitalize) -%}
+        {%- elif t == '%l' -%}{%- set ns.p = ns.p ~ (words | random | lower) -%}
+        {%- elif t == '%d' -%}{%- set ns.p = ns.p ~ (10 | random) -%}
+        {%- elif t == '%c' -%}{%- set ns.p = ns.p ~ (letters | random) -%}
+        {%- elif t == '%%' -%}{%- set ns.p = ns.p ~ '%' -%}
+        {%- elif t is match('^\[.+\]$') -%}{%- set ns.p = ns.p ~ (t[1:-1] | random) -%}
+        {%- else -%}{%- set ns.p = ns.p ~ t -%}
+        {%- endif -%}
+      {%- endfor -%}{{ ns.p }}
+  loop: "{{ lookup('ansible.builtin.file', pass_reset_credlist).splitlines() }}"
+  run_once: true
+  no_log: true
+
+- name: Save generated credentials on the controller
+  ansible.builtin.copy:
+    content: |
+      {% for cred in pass_reset_generated_credentials %}
+      {{ cred.username }},{{ cred.password }}
+      {% endfor %}
+    dest: "{{ pass_reset_generated_credlist }}"
+    mode: "0600"
+  # Windows settings in group_vars/all also apply to localhost and would break this task
+  vars:
+    ansible_connection: local
+    ansible_shell_type: sh
+  delegate_to: localhost
+  become: false
+  run_once: true
+  no_log: true
+
+# A separate variable, because set_fact cannot override pass_reset_credlist when it is passed with -e
+- name: Use the generated credlist for the password reset
+  ansible.builtin.set_fact:
+    pass_reset_active_credlist: "{{ pass_reset_generated_credlist }}"

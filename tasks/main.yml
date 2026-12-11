@@ -1,0 +1,40 @@
+---
+
+# Verify for the presence of the variable pass_reset_credlist
+- name: Ensure pass_reset_credlist exists and is readable
+  ansible.builtin.assert:
+    that:
+      - pass_reset_credlist is defined
+      - pass_reset_credlist is string
+      - lookup('ansible.builtin.file', pass_reset_credlist) is string
+    fail_msg: "pass_reset_credlist must point to a readable file"
+
+- name: Generate a credlist from the list of usernames
+  ansible.builtin.include_tasks: generatepass.yml
+  when: pass_reset_generate_passwords is true
+
+# Loops over line numbers so a failure cannot print the password on that line
+- name: Validate each credential line for valid format (username,password)
+  ansible.builtin.assert:
+    that:
+      - credential_lines[item - 1] is match('^[^,\\r\\n]+,[^,\\r\\n]+$')
+    fail_msg: "Invalid credential format on line {{ item }}"
+  vars:
+    credential_lines: "{{ lookup('ansible.builtin.file', pass_reset_active_credlist | default(pass_reset_credlist)).splitlines() }}"
+  loop: "{{ range(1, credential_lines | length + 1) | list }}"
+
+- name: Parse credentials from the credlist
+  ansible.builtin.set_fact:
+    parsed_credentials: "{{ parsed_credentials | default([]) + [{'username': item.split(',')[0], 'password': item.split(',')[1]}] }}"
+  loop: "{{ lookup('ansible.builtin.file', pass_reset_active_credlist | default(pass_reset_credlist)).splitlines() }}"
+  no_log: true
+
+- name: Change the password for each user in the parsed credentials
+  microsoft.ad.user:
+    identity: "{{ item.username }}"
+    password: "{{ item.password }}"
+    state: present
+    password_never_expires: true
+    user_cannot_change_password: false
+    account_locked: false
+  loop: "{{ parsed_credentials }}"
